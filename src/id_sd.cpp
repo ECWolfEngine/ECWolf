@@ -1569,16 +1569,12 @@ SD_StartMusic(const char* chunk)
 		}
 		else
 		{
-			SDL_LockMutex(audioMutex);
-
 			// Play the music
 			musicchunk = lumpNum;
 			if (Mix_PlayMusic(music, -1) == -1)
 			{
 				printf("Unable to play music file: %s\n", Mix_GetError());
 			}
-
-			SDL_UnlockMutex(audioMutex);
 		}
 	}
 }
@@ -1595,14 +1591,11 @@ SD_ContinueMusic(const char* chunk, int startoffs)
 			return;
 
 		if (music == NULL || musicchunk != lumpNum)
-		{ // We need this scope to "delete" the lump before modifying the sqHack pointers.
-			SDL_LockMutex(audioMutex);
-			FWadLump lump = Wads.OpenLumpNum(lumpNum);
-			sqHackFreeable.Reset();
-			midiChunkFreeable.Reset();
+		{
 			musicchunk = -1;
 
 			// Load our music file from chunk
+			FWadLump lump = Wads.OpenLumpNum(lumpNum);
 			chunkmem = new byte[Wads.LumpLength(lumpNum)];
 			lump.Read(chunkmem.Get(), Wads.LumpLength(lumpNum));
 
@@ -1610,6 +1603,7 @@ SD_ContinueMusic(const char* chunk, int startoffs)
 				Mix_FreeMusic(music);
 			music = NULL;
 
+			SDL_LockMutex(audioMutex);
 			// But first try to use the MIDI playback code from Noah3D
 			midiOn = MIDI_TryToStart(chunkmem.Get(), Wads.LumpLength(lumpNum));
 			if (midiOn)
@@ -1625,6 +1619,7 @@ SD_ContinueMusic(const char* chunk, int startoffs)
 				SD_MusicOn();
 				return;
 			}
+			SDL_UnlockMutex(audioMutex);
 
 			SDL_RWops *mus_cunk = SDL_RWFromMem(chunkmem.Get(), Wads.LumpLength(lumpNum));
 #if SDL_MIXER_VERSION_ATLEAST(2,0,0)
@@ -1634,47 +1629,44 @@ SD_ContinueMusic(const char* chunk, int startoffs)
 #endif
 			if (music == NULL)
 			{
+				SDL_LockMutex(audioMutex);
 				sqHack = reinterpret_cast<word*>(chunkmem.Release());
 				sqHackFreeable = sqHack;
 				if(*sqHack == 0) sqHackLen = sqHackSeqLen = Wads.LumpLength(lumpNum);
 				else sqHackLen = sqHackSeqLen = LittleShort(*sqHack++);
 				sqHackPtr = sqHack;
-			}
-		}
 
-		if (music == NULL)
-		{
-			if(startoffs >= sqHackLen)
-			{
+				if(startoffs >= sqHackLen)
+				{
+					SDL_UnlockMutex(audioMutex);
+					I_FatalError("SD_StartMusic: Illegal startoffs provided!");
+				}
+
+				// fast forward to correct position
+				// (needed to reconstruct the instruments)
+
+				for(int i = 0; i < startoffs; i += 2)
+				{
+					byte reg = *(byte*)sqHackPtr;
+					byte val = *(((byte*)sqHackPtr) + 1);
+					if(reg >= 0xb1 && reg <= 0xb8) val &= 0xdf;           // disable play note flag
+					else if(reg == 0xbd) val &= 0xe0;                     // disable drum flags
+
+					alOut(reg, val);
+					sqHackPtr += 2;
+					sqHackLen -= 4;
+				}
+				sqHackTime = 0;
+				alTimeCount = 0;
+
 				SDL_UnlockMutex(audioMutex);
-				I_FatalError("SD_StartMusic: Illegal startoffs provided!");
+
+				SD_MusicOn();
 			}
-
-			// fast forward to correct position
-			// (needed to reconstruct the instruments)
-
-			for(int i = 0; i < startoffs; i += 2)
-			{
-				byte reg = *(byte *)sqHackPtr;
-				byte val = *(((byte *)sqHackPtr) + 1);
-				if(reg >= 0xb1 && reg <= 0xb8) val &= 0xdf;           // disable play note flag
-				else if(reg == 0xbd) val &= 0xe0;                     // disable drum flags
-
-				alOut(reg,val);
-				sqHackPtr += 2;
-				sqHackLen -= 4;
-			}
-			sqHackTime = 0;
-			alTimeCount = 0;
-
-			SDL_UnlockMutex(audioMutex);
-
-			SD_MusicOn();
 		}
-		else
-		{
-			SDL_UnlockMutex(audioMutex);
 
+		if (music != NULL)
+		{
 			if (Mix_PausedMusic() == 1 && musicchunk == lumpNum)
 			{
 				Mix_ResumeMusic();
